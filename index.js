@@ -2,8 +2,12 @@ require('dotenv').config({ path: __dirname + '/.env' });
 const express = require('express');
 const http = require('http');
 const path = require('path');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const crypto = require('crypto');
 const db = require('./src/models');
 const { initSocket } = require('./src/socket');
+const jwt = require('jsonwebtoken');
 
 const authRoutes = require('./src/routes/auth');
 const identityRoutes = require('./src/routes/identity');
@@ -38,24 +42,74 @@ const server = http.createServer(app);
 const io = initSocket(server);
 const PORT = process.env.PORT || 5000;
 
+app.set('trust proxy', 1);
+
 const fs = require('fs');
 ['uploads', 'uploads/profils', 'uploads/documents', 'uploads/vehicules'].forEach(dir => {
   const p = path.join(__dirname, dir);
   if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
 });
 
-const cors = require('cors');
-app.use(cors({ origin: process.env.FRONTEND_URL || '*', credentials: true }));
+app.use(helmet());
 
-app.use('/uploads', (req, res, next) => {
-  res.header('Access-Control-Allow-Origin', process.env.FRONTEND_URL || '*');
+const globalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Trop de requêtes. Veuillez réessayer plus tard.' },
+});
+app.use(globalLimiter);
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Trop de tentatives de connexion. Veuillez réessayer dans 15 minutes.' },
+});
+
+const cors = require('cors');
+const { allowedOrigins, isOriginAllowed } = require('./src/config/cors');
+if (!allowedOrigins.length) {
+  console.error('ATTENTION: FRONTEND_URL n\'est pas défini. CORS bloqué en production.');
+}
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || isOriginAllowed(origin)) return callback(null, true);
+    return callback(new Error('Origine non autorisée par CORS.'));
+  },
+  credentials: true,
+}));
+
+const uploadsAuth = (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ message: 'Authentification requise.' });
+  }
+  const token = authHeader.split(' ')[1];
+  try {
+    jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    next();
+  } catch {
+    return res.status(401).json({ message: 'Token invalide.' });
+  }
+};
+
+app.use('/uploads', uploadsAuth, (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin)) {
+    res.header('Access-Control-Allow-Origin', origin);
+    res.header('Access-Control-Allow-Credentials', 'true');
+  }
   res.header('Access-Control-Allow-Methods', 'GET');
   next();
 }, express.static(path.join(__dirname, 'uploads')));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
 
-app.use('/api/auth', authRoutes);
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/identity', identityRoutes);
 app.use('/api/professional', professionalRoutes);
 app.use('/api/professional-verifications', professionalVerificationRoutes);
@@ -85,7 +139,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/geo', require('./src/routes/geo'));
 
 app.get('/', (req, res) => {
-  res.json({ message: 'Bienvenue sur Medconnect API by curtis fila' });
+  res.json({ message: 'Bienvenue sur Medconnect API' });
 });
 
 const errorHandler = require('./src/middleware/errorHandler');
@@ -103,7 +157,7 @@ const demarrer = async (retries = 5) => {
       console.log('✓ Connexion à la base de données établie');
       break;
     } catch (err) {
-      console.error(`Échec connexion DB (tentative ${attempt}):`, err.message);
+      console.error(`Échec connexion DB (tentative ${attempt})`);
       if (attempt < retries) {
         const delay = attempt * 5000;
         console.log(`Nouvelle tentative dans ${delay / 1000}s...`);
@@ -120,9 +174,7 @@ const demarrer = async (retries = 5) => {
       await db.sequelize.sync();
       console.log('✓ Base de données synchronisée');
     } catch (syncErr) {
-      console.error('⚠ sync() a échoué:', syncErr.message);
-      console.error('→ Si la DB a déjà des tables, vide-la d\'abord puis relance.');
-      console.error('→ Ou utilise: sequelize.sync({ force: true }) pour recréer.');
+      console.error('⚠ sync() a échoué.');
     }
 
     await db.initialiserRoles();
@@ -135,8 +187,7 @@ const demarrer = async (retries = 5) => {
     startAppointmentScheduler();
     console.log('✓ Scheduler démarré');
   } catch (err) {
-    console.error('Erreur de démarrage:', err.message);
-    console.error(err.stack);
+    console.error('Erreur de démarrage');
   }
 };
 

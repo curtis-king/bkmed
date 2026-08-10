@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const { allowedOrigins } = require('../config/cors');
 
 let io = null;
 
@@ -7,8 +8,9 @@ const initSocket = (httpServer) => {
 
   io = new Server(httpServer, {
     cors: {
-      origin: process.env.FRONTEND_URL || '*',
+      origin: allowedOrigins,
       methods: ['GET', 'POST'],
+      credentials: true,
     },
   });
 
@@ -17,7 +19,7 @@ const initSocket = (httpServer) => {
     if (!token) return next(new Error('Token manquant.'));
 
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
       socket.user = decoded;
       next();
     } catch (err) {
@@ -26,16 +28,37 @@ const initSocket = (httpServer) => {
   });
 
   io.on('connection', (socket) => {
-    console.log(`✓ Socket connecté: ${socket.user.first_name} ${socket.user.last_name} (${socket.user.id})`);
-
     socket.join(`user:${socket.user.id}`);
 
-    if (socket.user.roles.includes('ADMIN')) socket.join('admins');
-    if (socket.user.roles.includes('MEDECIN')) socket.join('medecins');
-    if (socket.user.roles.includes('AGENT_PROXIMITE')) socket.join('agents');
+    if (socket.user.roles?.includes('ADMIN')) socket.join('admins');
+    if (socket.user.roles?.includes('MEDECIN')) socket.join('medecins');
+    if (socket.user.roles?.includes('AGENT_PROXIMITE')) socket.join('agents');
 
-    socket.on('join:request', (requestId) => {
-      socket.join(`request:${requestId}`);
+    socket.on('join:request', async (requestId) => {
+      try {
+        const MedicalRequest = require('../models/MedicalRequest');
+        const Assignment = require('../models/Assignment');
+        const request = await MedicalRequest.findByPk(requestId);
+        if (!request) return;
+
+        const userId = socket.user.id;
+        const roles = socket.user.roles || [];
+        const isAdmin = roles.includes('ADMIN');
+        const isCreator = request.created_by === userId;
+        const isMedecin = roles.includes('MEDECIN') && request.medecin_id === userId;
+
+        let isAssignedAgent = false;
+        if (roles.includes('AGENT_PROXIMITE')) {
+          const assignment = await Assignment.findOne({ where: { request_id: requestId, agent_id: userId } });
+          isAssignedAgent = !!assignment;
+        }
+
+        if (isAdmin || isCreator || isMedecin || isAssignedAgent) {
+          socket.join(`request:${requestId}`);
+        }
+      } catch (err) {
+        // Silently reject unauthorized room joins
+      }
     });
 
     socket.on('leave:request', (requestId) => {
@@ -43,7 +66,7 @@ const initSocket = (httpServer) => {
     });
 
     socket.on('disconnect', () => {
-      console.log(`✗ Socket déconnecté: ${socket.user.id}`);
+      // Disconnected
     });
   });
 
