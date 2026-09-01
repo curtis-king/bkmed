@@ -25,6 +25,12 @@ const buildOrigins = () => {
     add(process.env.FRONTEND_URL);
   }
 
+  // Origines de production MedConnect toujours autorisées (fallback sûr)
+  [
+    'https://medconnectcongo.com',
+    'https://www.medconnectcongo.com',
+  ].forEach(add);
+
   if (process.env.NODE_ENV !== 'production') {
     ['http://localhost:3000', 'http://localhost:5173', 'http://localhost:8080', 'http://localhost:5000', 'http://127.0.0.1:3000', 'http://127.0.0.1:5173'].forEach(add);
   }

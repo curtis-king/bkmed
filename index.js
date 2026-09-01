@@ -77,6 +77,7 @@ if (!allowedOrigins.length) {
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || isOriginAllowed(origin)) return callback(null, true);
+    console.warn(`[CORS] Origine refusée: ${origin}`);
     return callback(new Error('Origine non autorisée par CORS.'));
   },
   credentials: true,
